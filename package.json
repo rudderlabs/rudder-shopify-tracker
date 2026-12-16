@@ -4,7 +4,7 @@
   "description": "Tracks client-side events on Shopify stores",
   "main": "src/main.js",
   "engines": {
-    "node": "24.22.1"
+    "node": "24.24.0"
   },
   "scripts": {
     "start": "node src/main.js",
@@ -23,16 +23,13 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
-    "axios": "^1.20.0",
-    "conventional-github-releaser": "^3.1.5",
+    "axios": "^1.22.0",
     "dotenv": "^15.0.0",
-    "husky": "^9.1.7",
     "koa": "^2.16.4",
-    "koa-router": "^10.1.1",
-    "lint-staged": "^16.0.0",
-    "standard-version": "^9.5.0"
+    "koa-router": "^10.1.1"
   },
   "devDependencies": {
+    "conventional-github-releaser": "^3.1.5",
     "eslint": "^8.49.0",
     "eslint-config-prettier": "^9.1.0",
     "eslint-plugin-json": "^3.1.0",
@@ -40,8 +37,10 @@
     "husky": "^9.1.7",
     "jest": "^29.7.0",
     "jest-environment-jsdom": "^29.7.0",
+    "lint-staged": "^16.0.0",
     "nodemon": "^2.0.15",
-    "prettier": "^3.2.4"
+    "prettier": "^3.2.4",
+    "standard-version": "^9.5.0"
   },
   "overrides": {
     "semver-regex": "3.1.4",
