@@ -3,7 +3,7 @@ const { join } = require('path');
 const Router = require('koa-router');
 const axios = require('axios');
 const { createLogEntry } = require('./logger');
-require('dotenv').config();
+require('dotenv').config({ quiet: true });
 
 const router = new Router();
 

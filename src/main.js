@@ -2,7 +2,7 @@ const Koa = require('koa');
 const dotenv = require('dotenv');
 const router = require('./router');
 
-dotenv.config();
+dotenv.config({ quiet: true });
 const PORT = process.env.PORT ? parseInt(process.env.PORT, 10) : 9091;
 const app = new Koa();
 
