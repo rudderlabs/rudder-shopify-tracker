@@ -1,0 +1,196 @@
+name: release-please
+
+on:
+  push:
+    branches:
+      - main
+
+permissions: {}
+
+jobs:
+  release-please:
+    name: Release Please
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read # the App token below is used for write operations
+    outputs:
+      # Root-component outputs (path "."), emitted unprefixed. Job outputs are
+      # strings, so downstream `if:` compares release_created to 'true'.
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }} # e.g. v1.7.6 (include-component-in-tag: false keeps the leading v)
+      version: ${{ steps.release.outputs.version }} # e.g. 1.7.6; image and helm tags carry no leading v
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Generate GitHub App Token
+        id: generate-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_PRIVATE_KEY }}
+          permission-contents: write # to push the release commit, tag, and release
+          permission-pull-requests: write # to open and update the release PR
+
+      - name: Run release-please
+        id: release
+        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        with:
+          token: ${{ steps.generate-token.outputs.token }}
+          target-branch: main # pin to main so releases are managed on main regardless of the repo default branch
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  # Runs in the same push-triggered run only when the release PR was merged.
+  # Gating on the job output (rather than a `release: published` event) keeps
+  # the whole pipeline working regardless of the repo's default branch.
+  build:
+    name: Build Shopify Tracker Docker Image
+    needs: [release-please]
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    permissions:
+      id-token: write
+      contents: read
+    uses: ./.github/workflows/build-and-push-docker-image.yml
+    with:
+      img_tag: ${{ needs.release-please.outputs.version }}
+      target: production
+      ref: ${{ needs.release-please.outputs.tag_name }} # pin to the released tag so the build is deterministic and unaffected by later pushes to main
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+
+  create-devops-pr:
+    name: Create ${{ matrix.environment }} Deploy PR
+    runs-on: ubuntu-latest
+    needs: [release-please, build]
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    permissions:
+      contents: read # minimal permissions for GITHUB_TOKEN
+    strategy:
+      matrix:
+        include:
+          - environment: staging
+            values_file: helm-charts/helm/shopify-tracking/environment/staging/base.yaml
+          - environment: prod
+            values_file: helm-charts/helm/shopify-tracking/values.yaml
+    env:
+      TAG_NAME: ${{ needs.release-please.outputs.version }}
+      ENVIRONMENT: ${{ matrix.environment }}
+      VALUES_FILE: ${{ matrix.values_file }}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Generate GitHub App Token
+        id: generate-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_PRIVATE_KEY }}
+          permission-contents: write # to create commits and push changes
+          permission-pull-requests: write # to create PRs in devops repo
+          repositories: rudder-devops # to access cross-repo
+
+      - name: Checkout devops repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rudderlabs/rudder-devops
+          token: ${{ steps.generate-token.outputs.token }}
+          fetch-depth: 1
+
+      - name: Update Helm Chart
+        run: |
+          yq eval -i ".image.tag=\"$TAG_NAME\"" "$VALUES_FILE"
+
+      - name: Create branch on remote
+        env:
+          GH_TOKEN: ${{ steps.generate-token.outputs.token }}
+        run: |
+          BASE_SHA=$(git rev-parse HEAD)
+          gh api repos/rudderlabs/rudder-devops/git/refs \
+            --method POST \
+            -f ref="refs/heads/shopify-tracker-$ENVIRONMENT-$TAG_NAME" \
+            -f sha="$BASE_SHA"
+
+      - name: Create verified commit and push via API
+        uses: ryancyq/github-signed-commit@cb9b21ee83578fe8e26a9eda530015aedf0c7c5b # v1.4.1
+        env:
+          GH_TOKEN: ${{ steps.generate-token.outputs.token }}
+        with:
+          repository: rudderlabs/rudder-devops
+          branch-name: shopify-tracker-${{ env.ENVIRONMENT }}-${{ env.TAG_NAME }}
+          commit-message: 'chore: upgrade ${{ env.ENVIRONMENT }} shopify-tracker to ${{ env.TAG_NAME }}'
+          files: |
+            ${{ env.VALUES_FILE }}
+
+      - name: Create pull request
+        env:
+          GH_TOKEN: ${{ steps.generate-token.outputs.token }}
+        run: |
+          gh pr create \
+            --repo rudderlabs/rudder-devops \
+            --base master \
+            --head "shopify-tracker-$ENVIRONMENT-$TAG_NAME" \
+            --title "chore: upgrade $ENVIRONMENT shopify-tracker to $TAG_NAME" \
+            --body "Upgrade $ENVIRONMENT shopify-tracker to $TAG_NAME"
+
+  # Announces the new GitHub release in the team's releases channel. Declared
+  # last for readability, but deliberately depends only on `release-please` --
+  # not on `build`/`create-devops-pr` -- so the announcement mirrors the
+  # pre-release-please behaviour and fires as soon as the release exists.
+  notify-slack:
+    name: Notify Slack Channel
+    runs-on: ubuntu-latest
+    needs: [release-please]
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    permissions:
+      contents: read # minimal permissions for GITHUB_TOKEN
+    env:
+      PROJECT_NAME: 'Rudder Shopify Tracker'
+      # release-please emits tag_name with the leading `v` already included.
+      RELEASE_URL: https://github.com/${{ github.repository }}/releases/tag/${{ needs.release-please.outputs.tag_name }}
+      TAG_NAME: ${{ needs.release-please.outputs.tag_name }}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+
+      - name: Notify Slack Channel
+        id: slack
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
+        continue-on-error: true # a failed announcement must not fail the release pipeline
+        with:
+          method: chat.postMessage
+          token: ${{ secrets.SLACK_BOT_TOKEN }}
+          errors: true
+          retries: rapid
+          payload: |
+            {
+              "channel": "${{ secrets.SLACK_RELEASE_CHANNEL_ID }}",
+              "text": "*<${{ env.RELEASE_URL }}|${{ env.TAG_NAME }}>*\nCC: <@U03KG4BK1L1> <@U01LVJ30QEB> <@U01FG952S8Y>",
+              "blocks": [
+                {
+                  "type": "header",
+                  "text": {
+                    "type": "plain_text",
+                    "text": ":tada:  ${{ env.PROJECT_NAME }} - New GitHub Release  :tada:"
+                  }
+                },
+                {
+                  "type": "divider"
+                },
+                {
+                  "type": "section",
+                  "text": {
+                    "type": "mrkdwn",
+                    "text": "*<${{ env.RELEASE_URL }}|${{ env.TAG_NAME }}>*\nCC: <@U03KG4BK1L1> <@U01LVJ30QEB> <@U01FG952S8Y>"
+                  }
+                }
+              ]
+            }
