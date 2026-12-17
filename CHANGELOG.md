@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+## [1.7.6](https://github.com/rudderlabs/rudder-shopify-tracker/compare/v1.7.5...v1.7.6) (2026-12-17)
+
+
+### Miscellaneous
+
+* **ci:** migrate release process to release-please single-branch flow ([#355](https://github.com/rudderlabs/rudder-shopify-tracker/issues/355)) ([a61ec22](https://github.com/rudderlabs/rudder-shopify-tracker/commit/a61ec22e0d497e6c86d611e63d3e85b1779f1c17))
+
 ### [1.7.5](https://github.com/rudderlabs/rudder-shopify-tracker/compare/v1.7.4...v1.7.5) (2026-12-17)
 
 ### [1.7.4](https://github.com/rudderlabs/rudder-shopify-tracker/compare/v1.7.3...v1.7.4) (2026-10-26)
