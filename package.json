@@ -9,7 +9,7 @@
   "scripts": {
     "start": "node src/main.js",
     "release": "npx standard-version",
-    "release:github": "DEBUG=conventional-github-releaser npx conventional-github-releaser -p angular --config github-release.config.js",
+    "release:github": "node scripts/create-github-release.js",
     "test": "jest --passWithNoTests",
     "pre-commit": "npx lint-staged",
     "check:lint": "eslint . -f json -o reports/eslint.json || exit 0",
@@ -29,7 +29,6 @@
     "koa-router": "^10.1.1"
   },
   "devDependencies": {
-    "conventional-github-releaser": "^3.1.5",
     "eslint": "^8.49.0",
     "eslint-config-prettier": "^9.1.0",
     "eslint-plugin-json": "^3.1.0",

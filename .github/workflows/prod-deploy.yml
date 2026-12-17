@@ -54,6 +54,7 @@ jobs:
       contents: read # GITHUB_TOKEN only needs read for checkout
     env:
       TAG_NAME: ${{ needs.extract-version.outputs.version }}
+      BRANCH: shopify-tracker-${{ needs.extract-version.outputs.version }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@fa2e9d605c4eeb9fcad4c99c224cee0c6c7f3594 # v2.16.0
@@ -70,51 +71,64 @@ jobs:
           permission-pull-requests: write # to create and update PRs
           repositories: rudder-devops # to access rudder-devops repository
 
-      - name: Clone Devops Repo and Get Base SHA
-        id: extract_branch_name
+      - name: Checkout Devops Repo
+        # Signed-commit action runs git in the workspace root with these credentials, so check out there and keep them
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          repository: rudderlabs/rudder-devops
+          token: ${{ steps.generate-token.outputs.token }}
+
+      - name: Update staging image tag
+        run: |
+          yq eval -i ".image.tag=\"$TAG_NAME\"" helm-charts/helm/shopify-tracking/environment/staging/base.yaml
+
+      - name: Detect changes
+        id: diff
+        run: |
+          if git diff --quiet; then
+            echo "Staging already runs $TAG_NAME; nothing to do."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create or reset branch in devops repo
+        if: steps.diff.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ steps.generate-token.outputs.token }}
         run: |
-          gh repo clone rudderlabs/rudder-devops
-          cd rudder-devops
-          branch_name=$(git rev-parse --abbrev-ref HEAD)
           BASE_SHA=$(git rev-parse HEAD)
-          echo "branch_name=$branch_name"
-          echo "branch_name=$branch_name" >> $GITHUB_OUTPUT
-          echo "base_sha=$BASE_SHA" >> $GITHUB_OUTPUT
-
-      - name: Create Branch in Devops Repo via GitHub API
-        env:
-          GH_TOKEN: ${{ steps.generate-token.outputs.token }}
-        run: |
-          gh api repos/rudderlabs/rudder-devops/git/refs \
-            --method POST \
-            -f ref="refs/heads/shopify-tracker-$TAG_NAME" \
-            -f sha="${{ steps.extract_branch_name.outputs.base_sha }}"
-
-      - name: Update Helm Chart
-        env:
-          SP_IMAGE_REPOSITORY: rudderstack/rudder-shopify-tracker
-        run: |
-          cd rudder-devops/helm-charts/helm/shopify-tracking
-          yq eval -i ".image.tag=\"$TAG_NAME\"" values.yaml
-          yq eval -i ".image.repository=\"$SP_IMAGE_REPOSITORY\"" values.yaml
+          if gh api "repos/rudderlabs/rudder-devops/git/refs/heads/$BRANCH" >/dev/null 2>&1; then
+            gh api "repos/rudderlabs/rudder-devops/git/refs/heads/$BRANCH" \
+              --method PATCH -f sha="$BASE_SHA" -F force=true
+          else
+            gh api repos/rudderlabs/rudder-devops/git/refs \
+              --method POST -f ref="refs/heads/$BRANCH" -f sha="$BASE_SHA"
+          fi
 
       - name: Create verified commit via API
+        if: steps.diff.outputs.changed == 'true'
         uses: ryancyq/github-signed-commit@cb9b21ee83578fe8e26a9eda530015aedf0c7c5b # v1.4.1
         env:
           GH_TOKEN: ${{ steps.generate-token.outputs.token }}
         with:
           repository: rudderlabs/rudder-devops
-          workspace: rudder-devops
-          branch-name: shopify-tracker-${{ env.TAG_NAME }}
-          commit-message: 'chore: upgrade shopify tracker to ${{ env.TAG_NAME }}'
+          branch-name: ${{ env.BRANCH }}
+          commit-message: 'chore: bump rudder-shopify-tracker image to ${{ env.TAG_NAME }} in staging'
           files: |
-            helm-charts/helm/shopify-tracking/values.yaml
+            helm-charts/helm/shopify-tracking/environment/staging/base.yaml
 
-      - name: Create Pull Request
+      - name: Create or update Pull Request
+        if: steps.diff.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ steps.generate-token.outputs.token }}
+          PR_TITLE: 'chore: bump rudder-shopify-tracker image to ${{ env.TAG_NAME }} in staging'
+          PR_BODY: 'Automated PR to update the staging rudder-shopify-tracker image to ${{ env.TAG_NAME }}. Release: https://github.com/rudderlabs/rudder-shopify-tracker/releases/tag/v${{ env.TAG_NAME }}'
         run: |
-          cd rudder-devops
-          gh pr create --fill --head "shopify-tracker-$TAG_NAME"
+          PR_NUMBER=$(gh pr list --repo rudderlabs/rudder-devops --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$PR_NUMBER" ]; then
+            gh pr edit "$PR_NUMBER" --repo rudderlabs/rudder-devops --title "$PR_TITLE" --body "$PR_BODY"
+          else
+            gh pr create --repo rudderlabs/rudder-devops --base master --head "$BRANCH" \
+              --title "$PR_TITLE" --body "$PR_BODY"
+          fi

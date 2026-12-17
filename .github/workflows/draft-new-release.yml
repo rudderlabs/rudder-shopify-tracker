@@ -66,7 +66,11 @@ jobs:
           grep -q "hotfix/" <<< "${GITHUB_REF}" && release_type=hotfix-release
           git fetch origin main
           git fetch --tags origin
-          git merge origin/main
+          # Release branch is created from this SHA via the API, so it must already exist on GitHub
+          if ! git merge-base --is-ancestor origin/main HEAD; then
+            echo "::error::main has commits not in $source_branch_name. Merge the 'pull main into develop post release' PR first."
+            exit 1
+          fi
           current_version=$(jq -r .version package.json)
 
           npm run release -- --skip.commit --skip.tag --skip.changelog
