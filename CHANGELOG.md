@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+## [1.7.7](https://github.com/rudderlabs/rudder-shopify-tracker/compare/v1.7.6...v1.7.7) (2026-12-17)
+
+
+### Miscellaneous
+
+* **ci:** protect only main in housekeeping after single-branch cutover ([#360](https://github.com/rudderlabs/rudder-shopify-tracker/issues/360)) ([1768c65](https://github.com/rudderlabs/rudder-shopify-tracker/commit/1768c65a88634ce03c06e850f8a6841ff5cb8b10))
+* **deps-dev:** bump jest from 29.7.0 to 30.5.2 ([#337](https://github.com/rudderlabs/rudder-shopify-tracker/issues/337)) ([311efec](https://github.com/rudderlabs/rudder-shopify-tracker/commit/311efec24a979bbde73f0ac2c1d99cab299d4e60))
+* **deps-dev:** bump the npm-security group across 1 directory with 2 updates ([#359](https://github.com/rudderlabs/rudder-shopify-tracker/issues/359)) ([0f8ea4e](https://github.com/rudderlabs/rudder-shopify-tracker/commit/0f8ea4e6fe55b70f3345ebaee165a3e6c8f8ce80))
+* **deps:** bring develop dependency bumps to main ([#357](https://github.com/rudderlabs/rudder-shopify-tracker/issues/357)) ([1f350ab](https://github.com/rudderlabs/rudder-shopify-tracker/commit/1f350ab20d9fc78d3dc8974d1883fc5771bd41e5))
+
 ## [1.7.6](https://github.com/rudderlabs/rudder-shopify-tracker/compare/v1.7.5...v1.7.6) (2026-12-17)
 
 
