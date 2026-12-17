@@ -1,6 +1,6 @@
 {
   "name": "rudderstack-shopify-tracker",
-  "version": "1.7.4",
+  "version": "1.7.5",
   "description": "Tracks client-side events on Shopify stores",
   "main": "src/main.js",
   "engines": {
