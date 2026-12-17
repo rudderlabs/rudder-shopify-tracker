@@ -7,6 +7,10 @@
  * CI's setup-node reads .nvmrc directly. The places it cannot reach are checked
  * here: every `FROM node:` tag in the Dockerfile and `engines.node` in
  * package.json and package-lock.json. A Node bump that misses one fails CI.
+ *
+ * A Dockerfile tag may run ahead of .nvmrc by patch releases on the same
+ * major.minor, never behind it. Dependabot bumps the base image but never
+ * .nvmrc, so an exact match kept every Dependabot Node patch PR red.
  */
 const fs = require('fs');
 const path = require('path');
@@ -26,7 +30,11 @@ const dockerfile = read('Dockerfile')
   .replace(/^\s*#.*$/gm, '')
   .replace(/\\[ \t]*\r?\n/g, ' ');
 for (const match of dockerfile.matchAll(/^\s*FROM\s+(?:--\S+\s+)*(?:\S+\/)?node:(\S+)/gim)) {
-  found.push({ where: `Dockerfile FROM node:${match[1]}`, version: match[1].split(/[-@]/)[0] });
+  found.push({
+    where: `Dockerfile FROM node:${match[1]}`,
+    version: match[1].split(/[-@]/)[0],
+    patchMayDiffer: true,
+  });
 }
 if (found.length === 0) {
   console.error('Dockerfile has no FROM node: line');
@@ -41,7 +49,15 @@ found.push({
   version: JSON.parse(read('package-lock.json')).packages?.['']?.engines?.node,
 });
 
-const mismatches = found.filter(({ version }) => version !== expected);
+const [major, minor, patch] = expected.split('.').map(Number);
+const isPatchAhead = (version) => {
+  if (!/^\d+\.\d+\.\d+$/.test(String(version))) return false;
+  const parts = String(version).split('.');
+  return Number(parts[0]) === major && Number(parts[1]) === minor && Number(parts[2]) >= patch;
+};
+const mismatches = found.filter(({ version, patchMayDiffer }) =>
+  patchMayDiffer ? !isPatchAhead(version) : version !== expected,
+);
 for (const { where, version } of mismatches) {
   console.error(`${where} declares ${version}, .nvmrc declares ${expected}`);
 }
