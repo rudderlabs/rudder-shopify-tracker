@@ -13,17 +13,72 @@ on:
         required: false
         type: string
         default: ''
+      image_namespace:
+        description: rudderstack (release builds), rudderstack-dev (main builds) or rudderstack-ci (pull request builds).
+        required: false
+        type: string
+        default: rudderstack
     secrets:
       DOCKERHUB_USERNAME:
-        required: true
+        required: false
       DOCKERHUB_TOKEN:
-        required: true
+        required: false
 
 permissions: {}
 
+env:
+  IMAGE_NAME: rudder-shopify-tracker
+
 jobs:
+  route:
+    name: Select ECR repository and role
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      repository: ${{ steps.route.outputs.repository }}
+      role: ${{ steps.route.outputs.role }}
+    steps:
+      - name: Harden the runner (Audit all outbound calls)
+        uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
+        with:
+          egress-policy: audit
+
+      - name: Select the ECR repository and role
+        id: route
+        env:
+          NAMESPACE: ${{ inputs.image_namespace }}
+          TAG: ${{ inputs.img_tag }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BUILD_ROLE: ${{ vars.AWS_ECR_BUILD_ROLE_ARN }}
+          BRANCH_ROLE: ${{ vars.AWS_ECR_BRANCH_ROLE_ARN }}
+          RELEASE_ROLE: ${{ vars.AWS_ECR_IAM_ROLE_ARN }}
+        run: |
+          set -euo pipefail
+          case "$GITHUB_EVENT_NAME:$NAMESPACE" in
+            pull_request:rudderstack-ci)
+              [[ "$PR_NUMBER" =~ ^[1-9][0-9]*$ && "$TAG" == "pr-$PR_NUMBER" ]] || { echo "::error::a pull request publishes only pr-<number>"; exit 1; }
+              role="$BUILD_ROLE"
+              ;;
+            push:rudderstack-dev)
+              [[ "$GITHUB_REF" == refs/heads/main && "$TAG" == main ]] || { echo "::error::only the main branch publishes to rudderstack-dev, as the main tag"; exit 1; }
+              role="$BRANCH_ROLE"
+              ;;
+            push:rudderstack)
+              role="$RELEASE_ROLE"
+              ;;
+            *)
+              echo "::error::Unsupported image publishing event or namespace"
+              exit 1
+              ;;
+          esac
+          [[ "$role" =~ ^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9_+=,.@/-]+$ ]] || { echo "::error::Missing or invalid ECR role"; exit 1; }
+          echo "repository=$NAMESPACE/$IMAGE_NAME" >> "$GITHUB_OUTPUT"
+          echo "role=$role" >> "$GITHUB_OUTPUT"
+
   build-images:
     name: Build Docker Images
+    needs: [route]
     timeout-minutes: 45
     permissions:
       id-token: write # configure-aws-credentials requests an OIDC token for the ECR push role
@@ -32,12 +87,17 @@ jobs:
       matrix:
         build-config:
           - os: arc-arm64
+            pr_os: ubuntu-24.04-arm
+            arch: arm64
             tags: ${{ format('rudderstack/rudder-shopify-tracker:{0}-arm64', inputs.img_tag) }}
             platform: linux/arm64
           - os: arc-amd64
+            pr_os: ubuntu-latest
+            arch: amd64
             tags: ${{ format('rudderstack/rudder-shopify-tracker:{0}-amd64', inputs.img_tag) }}
             platform: linux/amd64
-    runs-on: ${{ matrix.build-config.os }}
+    # Pull request code runs on GitHub-hosted runners, never on ARC.
+    runs-on: ${{ github.event_name == 'pull_request' && matrix.build-config.pr_os || matrix.build-config.os }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
@@ -58,7 +118,7 @@ jobs:
         uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           aws-region: ${{ vars.AWS_ECR_REGION }}
-          role-to-assume: ${{ vars.AWS_ECR_IAM_ROLE_ARN }}
+          role-to-assume: ${{ needs.route.outputs.role }}
           role-session-name: ${{ github.event.repository.name }}-build-push
 
       - name: Login to ECR
@@ -73,10 +133,11 @@ jobs:
           file: Dockerfile
           target: ${{ inputs.target }}
           push: true
-          tags: ${{ format('{0}/{1}', steps.login-ecr.outputs.registry, matrix.build-config.tags) }}
+          tags: ${{ format('{0}/{1}:{2}-{3}', steps.login-ecr.outputs.registry, needs.route.outputs.repository, inputs.img_tag, matrix.build-config.arch) }}
           platforms: ${{ matrix.build-config.platform }}
 
       - name: Login to DockerHub
+        if: ${{ inputs.image_namespace == 'rudderstack' }}
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -84,8 +145,9 @@ jobs:
       # Copies the built ECR image to Docker Hub, so both registries
       # serve the same digest. A second build could resolve newer packages.
       - name: Copy the built image to DockerHub
+        if: ${{ inputs.image_namespace == 'rudderstack' }}
         env:
-          SOURCE: ${{ steps.login-ecr.outputs.registry }}/rudderstack/rudder-shopify-tracker@${{ steps.push-ecr.outputs.digest }}
+          SOURCE: ${{ steps.login-ecr.outputs.registry }}/${{ needs.route.outputs.repository }}@${{ steps.push-ecr.outputs.digest }}
           TARGET: ${{ matrix.build-config.tags }}
         run: docker buildx imagetools create --prefer-index=false -t "docker.io/$TARGET" "$SOURCE"
 
@@ -95,9 +157,10 @@ jobs:
     timeout-minutes: 10
     permissions:
       id-token: write # configure-aws-credentials requests an OIDC token for the ECR push role
-    needs: [build-images]
+    needs: [route, build-images]
     env:
       IMG_TAG: ${{ inputs.img_tag }}
+      IMAGE_REPOSITORY: ${{ needs.route.outputs.repository }}
     steps:
       - name: Harden the runner (Audit all outbound calls)
         uses: step-security/harden-runner@aebdcf6156ab6691adf63218240e476564a1ed4c # v2.23.0
@@ -111,7 +174,7 @@ jobs:
         uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           aws-region: ${{ vars.AWS_ECR_REGION }}
-          role-to-assume: ${{ vars.AWS_ECR_IAM_ROLE_ARN }}
+          role-to-assume: ${{ needs.route.outputs.role }}
           role-session-name: ${{ github.event.repository.name }}-manifest
 
       - name: Login to ECR
@@ -122,18 +185,20 @@ jobs:
         env:
           REGISTRY: ${{ steps.login-ecr.outputs.registry }}
         run: |
-          tag="${REGISTRY}/rudderstack/rudder-shopify-tracker:${IMG_TAG}"
+          tag="${REGISTRY}/${IMAGE_REPOSITORY}:${IMG_TAG}"
           docker buildx imagetools create -t "$tag" "${tag}-amd64" "${tag}-arm64"
 
       - name: Create latest multi-arch manifest for ECR
+        if: ${{ inputs.image_namespace == 'rudderstack' }}
         env:
           REGISTRY: ${{ steps.login-ecr.outputs.registry }}
         run: |
-          tag="${REGISTRY}/rudderstack/rudder-shopify-tracker:${IMG_TAG}"
-          docker buildx imagetools create -t "${REGISTRY}/rudderstack/rudder-shopify-tracker:latest" "${tag}-amd64" "${tag}-arm64"
+          tag="${REGISTRY}/${IMAGE_REPOSITORY}:${IMG_TAG}"
+          docker buildx imagetools create -t "${REGISTRY}/${IMAGE_REPOSITORY}:latest" "${tag}-amd64" "${tag}-arm64"
 
   create-manifest-dockerhub:
     name: Create multi-arch manifest for DockerHub
+    if: ${{ inputs.image_namespace == 'rudderstack' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions: {}

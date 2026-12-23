@@ -1,0 +1,26 @@
+name: Build Main Image
+
+on:
+  push:
+    branches:
+      - main
+
+# The main tag and the per-architecture tags move, so main builds run one at a time.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  build:
+    name: Build main image
+    permissions:
+      id-token: write # aws-actions/configure-aws-credentials (OIDC) in the called workflow
+      contents: read # actions/checkout in the called workflow
+    uses: ./.github/workflows/build-and-push-docker-image.yml
+    with:
+      img_tag: main
+      target: production
+      ref: ${{ github.sha }}
+      image_namespace: rudderstack-dev
