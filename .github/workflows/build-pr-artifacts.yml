@@ -14,9 +14,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # PR builds are build-only: GitHub-hosted runners, no registry login, no
-  # push and no cloud credentials. PR code can edit this workflow, so a PR
-  # job must hold nothing that publishes an image. Each arch builds natively.
+  # build-only holds no registry login, no push and no cloud credentials.
+  # Each arch builds natively on GitHub-hosted runners.
   # apk fails the build when no ca-certificates-bundle>=20261020 is available.
   build-only:
     name: Build ${{ matrix.target }} image (${{ matrix.runner }})
@@ -46,3 +45,17 @@ jobs:
         env:
           TARGET: ${{ matrix.target }}
         run: docker build --target "$TARGET" -t "shopify-tracker:pr-$TARGET" .
+
+  # Same-repository PRs publish pr-<number> to the pull request repository. Forks and Dependabot get no role.
+  build-and-push:
+    name: Build and push the PR image
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' }}
+    permissions:
+      id-token: write # aws-actions/configure-aws-credentials (OIDC) in the called workflow
+      contents: read # actions/checkout in the called workflow
+    uses: ./.github/workflows/build-and-push-docker-image.yml
+    with:
+      img_tag: pr-${{ github.event.pull_request.number }}
+      target: production
+      ref: ${{ github.event.pull_request.head.sha }}
+      image_namespace: rudderstack-ci
